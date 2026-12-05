@@ -1,0 +1,1348 @@
+{
+  "name": "02-invoice-review.v1",
+  "nodes": [
+    {
+      "parameters": {
+        "authentication": "triggerOAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "review"
+        },
+        "event": "rowUpdate",
+        "includeInOutput": "new",
+        "options": {},
+        "cellFormat": "RAW"
+      },
+      "id": "e2b6681a-d32a-557f-b762-48e80fea41f2",
+      "name": "Review Trigger",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 1,
+      "position": [
+        80,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const output = [];\nfor (const item of $input.all()) {\n  const row = item.json;\n  const status = String(row.status || '').toLowerCase();\n  const action = String(row.action || '').toLowerCase();\n  if (status !== 'pending' || !action) continue;\n  output.push({\n    json: {\n      doc_id: row.doc_id,\n      action: '',\n      attempt: Number(row.attempt || 0) + 1,\n      original: row,\n    },\n  });\n}\nreturn output;"
+      },
+      "id": "fcb6925f-8148-561c-8076-46841708dda0",
+      "name": "Filter Pending Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "review"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "f61e927e-eb78-5e5b-bd26-fd50b1a8f57c",
+      "name": "Clear Action",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        600,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "701584c9-513b-5d38-9292-ec11e55cc01f",
+              "leftValue": "={{ String($('Filter Pending Action').item.json.original.action).toLowerCase() }}",
+              "rightValue": "reject",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d0972402-6317-5972-ba3b-9b0c5deb69b5",
+      "name": "Reject?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        860,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst original = $('Filter Pending Action').first().json.original;\nconst now = new Date().toISOString();\nreturn [{\n  json: {\n    doc_id: original.doc_id,\n    status: 'resolved',\n    action: '',\n    reviewer: original.reviewer || 'reviewer',\n    resolved_at: now,\n    processed: {\n      doc_id: original.doc_id,\n      status: 'rejected',\n      reason_code: '',\n      updated_at: now,\n    },\n    audit_event: {\n      event_id: crypto.randomUUID(),\n      doc_id: original.doc_id,\n      event_type: 'rejected',\n      outcome: 'success',\n      reason_code: '',\n      detail_json: JSON.stringify({ filename: original.filename, source: 'review' }),\n      created_at: now,\n    },\n  },\n}];"
+      },
+      "id": "95141362-b5be-5c19-80f5-b4152b8c78ca",
+      "name": "Prepare Reject",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "review"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "09a149bc-d5e3-5708-8756-16bfd2ef57f0",
+      "name": "Resolve Review Rejected",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1380,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Reject').first().json.processed }];"
+      },
+      "id": "61f1e5f5-f237-5fa7-aa89-14b190ee6c4f",
+      "name": "Prepare Rejected Processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "72159ee3-ed0f-52bb-aa3f-ad390b398344",
+      "name": "Update Processed Rejected",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1900,
+        590
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Reject').first().json.audit_event }];"
+      },
+      "id": "3982f856-dbbf-5e5b-808d-7a0d45c73bc3",
+      "name": "Prepare Reject Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        590
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "b2ebd800-1d24-5314-b9e6-b699f4d1ff1b",
+      "name": "Audit Rejected",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2420,
+        590
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const original = $('Filter Pending Action').first().json.original;\nconst action = String(original.action || '').toLowerCase();\nlet model = {};\ntry {\n  model = JSON.parse(original.model_payload_json || '{}');\n} catch (error) {\n  model = {};\n}\nconst extraction = { ...model };\nconst human_edits = [];\nconst scalarFields = [\n  'vendor', 'invoice_number', 'issue_date', 'due_date', 'currency',\n  'subtotal', 'tax', 'total_amount',\n];\nfor (const field of scalarFields) {\n  const value = original[field];\n  if (value === undefined || value === null || value === '') continue;\n  if (field === 'due_date' || field === 'tax') {\n    if (String(value).toLowerCase() === 'null') extraction[field] = null;\n    else extraction[field] = field === 'tax' ? Number(value) : String(value);\n  } else if (['subtotal', 'tax', 'total_amount'].includes(field)) {\n    extraction[field] = Number(value);\n  } else {\n    extraction[field] = String(value);\n  }\n  if (String(extraction[field]) !== String(model[field])) human_edits.push(field);\n}\nif (original.line_items_json) {\n  try {\n    const lineItems = JSON.parse(original.line_items_json);\n    extraction.line_items = lineItems;\n    if (JSON.stringify(lineItems) !== JSON.stringify(model.line_items || [])) {\n      lineItems.forEach((_, index) => human_edits.push(`line_items[${index}].confidence`));\n    }\n  } catch (error) {\n    // Keep the model payload when the sheet value is not valid JSON.\n  }\n}\nextraction.doc_type = extraction.doc_type || 'invoice';\nconst classification = {\n  doc_type: original.doc_type || extraction.doc_type || 'invoice',\n  confidence: Number(original.doc_confidence || 0),\n  reason: original.reason_code || '',\n};\nreturn [{\n  json: {\n    doc: { doc_id: original.doc_id, filename: original.filename, source: 'review' },\n    action,\n    classification,\n    extraction,\n    human_edits,\n  },\n}];"
+      },
+      "id": "e8122d6e-a396-540c-b6d1-a1bb22d51270",
+      "name": "Prepare Revalidation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://service:8000/validate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ classification: $json.classification, extraction: $json.extraction, human_edits: $json.human_edits }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "ad079a59-2f8a-5bf7-a6c8-ea1c0eff8e92",
+      "name": "Validate Review",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1380,
+        140
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst ctx = $('Prepare Revalidation').first().json;\nif (response.error || Number(response.statusCode || 200) !== 200 || !body) {\n  return [{\n    json: {\n      kind: 'technical',\n      doc: ctx.doc,\n      classification: ctx.classification,\n      extraction: ctx.extraction,\n      validation: null,\n      human_edits: ctx.human_edits,\n      reason_code: 'llm_failed',\n      problem_fields: ['validation'],\n    },\n  }];\n}\nconst ok = body.ok === true;\nreturn [{\n  json: {\n    kind: ok ? 'written' : 'review',\n    doc: ctx.doc,\n    classification: ctx.classification,\n    extraction: ctx.extraction,\n    validation: body,\n    human_edits: ctx.human_edits,\n    reason_code: ok ? null : (body.reason_codes?.[0] || 'revalidation_failed'),\n    problem_fields: body.problem_fields || [],\n  },\n}];"
+      },
+      "id": "64a28c8c-76dc-50c3-94df-b910ad8ce316",
+      "name": "Prepare Review Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "26df25a1-d1b5-517e-800d-d7f31e4c9f14",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "written",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e4ee5b34-e717-53e9-8565-7972cfd3a012",
+      "name": "Written?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1900,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "64990484-a08d-5bb1-99e0-a78464d38159",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "review",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "75312e35-f82e-5943-9d43-c08ec1ee607d",
+      "name": "Review?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1900,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "acbb5438-1cb7-5cae-9e0d-f29c32999396",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "technical",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d8d91dfb-b2b5-58f1-b032-3d647dfc19d6",
+      "name": "Technical?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1900,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst outcome = $json;\nconst doc = outcome.doc;\nconst extraction = outcome.extraction;\nconst normalized = outcome.validation.normalized;\nconst now = new Date().toISOString();\nconst lineItems = normalized.line_items.map((item, index) => ({\n  ...item,\n  description: extraction.line_items[index]?.description || '',\n  confidence: extraction.line_items[index]?.confidence ?? 0,\n}));\nreturn [{\n  json: {\n    doc_id: doc.doc_id,\n    vendor: extraction.vendor,\n    vendor_id: normalized.vendor_id,\n    invoice_number: extraction.invoice_number,\n    invoice_number_key: normalized.invoice_number_key,\n    issue_date: extraction.issue_date,\n    due_date: extraction.due_date,\n    currency: extraction.currency,\n    subtotal: normalized.subtotal_minor,\n    tax: normalized.tax_minor,\n    total_amount: normalized.total_amount_minor,\n    line_items_json: JSON.stringify(lineItems),\n    confidence_json: JSON.stringify(extraction.confidence),\n    written_at: now,\n    source_file: doc.filename,\n    audit_event: {\n      event_id: crypto.randomUUID(),\n      doc_id: doc.doc_id,\n      event_type: 'review_submitted',\n      outcome: 'success',\n      reason_code: '',\n      detail_json: JSON.stringify({ action: 'approve_or_correct', human_edits: outcome.human_edits }),\n      created_at: now,\n    },\n  },\n}];"
+      },
+      "id": "319e6d81-c78e-5085-b8a1-f0263d1aba78",
+      "name": "Prepare Revalidated Invoice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "invoices"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "vendor_id",
+            "invoice_number_key"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "4ea281c3-3cce-575b-aea1-e6e3802d39f4",
+      "name": "Upsert Invoice",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2420,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: {\n  doc_id: $('Prepare Review Outcome').first().json.doc.doc_id,\n  status: 'written',\n  reason_code: '',\n  updated_at: new Date().toISOString(),\n} }];"
+      },
+      "id": "66865d48-6ed9-517f-8e26-efab168e34e9",
+      "name": "Prepare Review Written Processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "f9d3c0b2-44d3-5f17-b343-1bb73f192293",
+      "name": "Update Processed Written",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2940,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const original = $('Filter Pending Action').first().json.original;\nreturn [{ json: {\n  doc_id: original.doc_id,\n  status: 'resolved',\n  action: '',\n  reviewer: original.reviewer || 'reviewer',\n  resolved_at: new Date().toISOString(),\n  audit_event: $('Prepare Revalidated Invoice').first().json.audit_event,\n} }];"
+      },
+      "id": "0f20c1f8-b221-5a13-86b3-c81444cccea7",
+      "name": "Prepare Resolve Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "review"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "87683a57-2777-5562-8d73-9ab2235dcfaa",
+      "name": "Resolve Review Written",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3460,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Revalidated Invoice').first().json.audit_event }];"
+      },
+      "id": "05ab9da5-2acf-5409-a0a0-1a7cc19c3794",
+      "name": "Prepare Written Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3720,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "79ffcb8a-1381-59f7-ba93-c3133dceff6e",
+      "name": "Audit Written",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3980,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst outcome = $('Prepare Review Outcome').first().json;\nconst original = $('Filter Pending Action').first().json.original;\nconst now = new Date().toISOString();\nreturn [{\n  json: {\n    doc_id: original.doc_id,\n    status: 'pending',\n    reason_code: 'revalidation_failed',\n    problem_fields: JSON.stringify(outcome.problem_fields || []),\n    action: '',\n    audit_event: {\n      event_id: crypto.randomUUID(),\n      doc_id: original.doc_id,\n      event_type: 'revalidation_failed',\n      outcome: 'failure',\n      reason_code: outcome.reason_code || 'revalidation_failed',\n      detail_json: JSON.stringify({ problem_fields: outcome.problem_fields || [] }),\n      created_at: now,\n    },\n  },\n}];"
+      },
+      "id": "238230d4-cf64-5ae9-a759-be3c67cb1b6a",
+      "name": "Prepare Revalidation Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "review"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "f6ea27fc-f76b-5957-baef-d0d63f93e83f",
+      "name": "Update Review Pending",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2420,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const original = $('Filter Pending Action').first().json.original;\nreturn [{ json: {\n  doc_id: original.doc_id,\n  status: 'pending_review',\n  reason_code: 'revalidation_failed',\n  updated_at: new Date().toISOString(),\n  audit_event: $('Prepare Revalidation Failure').first().json.audit_event,\n} }];"
+      },
+      "id": "06802e47-422d-5e20-887f-6129c21599f3",
+      "name": "Prepare Pending Processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "eba6c800-c625-5605-8de2-65724f57e1b8",
+      "name": "Update Processed Pending",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2940,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Revalidation Failure').first().json.audit_event }];"
+      },
+      "id": "c6440272-3d5d-55c5-bbf4-0dd3a688cd49",
+      "name": "Prepare Revalidation Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "bb5cc268-8583-573d-afa2-1c0969c7988e",
+      "name": "Audit Revalidation",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3460,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const outcome = $('Prepare Review Outcome').first().json;\nconst original = $('Filter Pending Action').first().json.original;\nconst now = new Date().toISOString();\nreturn [{ json: {\n  doc_id: original.doc_id,\n  status: 'technical_error',\n  reason_code: outcome.reason_code || 'llm_failed',\n  updated_at: now,\n  audit_event: {\n    event_id: `${original.doc_id}-${now}`,\n    doc_id: original.doc_id,\n    event_type: 'technical_error',\n    outcome: 'failure',\n    reason_code: outcome.reason_code || 'llm_failed',\n    detail_json: JSON.stringify({ source: 'review' }),\n    created_at: now,\n  },\n} }];"
+      },
+      "id": "64d96c67-72ba-5a61-983a-0521ee53d78f",
+      "name": "Prepare Review Technical",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "0ede94fe-2ebb-5e11-8bb0-9ff73ba2221a",
+      "name": "Update Processed Technical",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2420,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Review Technical').first().json.audit_event }];"
+      },
+      "id": "8adad711-7b89-5b60-88da-7dfdc11c0af1",
+      "name": "Prepare Technical Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "85912191-d8a1-5365-bf59-9e959f9a6ccd",
+      "name": "Audit Technical",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2940,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const original = $('Filter Pending Action').first().json.original;\nreturn [{ json: {\n  doc_id: original.doc_id,\n  filename: original.filename,\n  status: 'pending_review',\n  reason_code: 'revalidation_failed',\n} }];"
+      },
+      "id": "69b0258b-61a2-534b-b32b-8e08940b5fa8",
+      "name": "Build Review Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3720,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const original = $('Filter Pending Action').first().json.original;\nreturn [{ json: {\n  doc_id: original.doc_id,\n  filename: original.filename,\n  status: 'rejected',\n  reason_code: null,\n} }];"
+      },
+      "id": "d2ba4f2f-a953-549d-aa05-8cc8f1ccd31f",
+      "name": "Build Reject Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2680,
+        590
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const original = $('Filter Pending Action').first().json.original;\nreturn [{ json: {\n  doc_id: original.doc_id,\n  filename: original.filename,\n  status: 'written',\n  reason_code: null,\n} }];"
+      },
+      "id": "ae8ed514-dc0f-5ed4-ae16-4712dd593279",
+      "name": "Build Written Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4240,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const original = $('Filter Pending Action').first().json.original;\nreturn [{ json: {\n  doc_id: original.doc_id,\n  filename: original.filename,\n  status: 'technical_error',\n  reason_code: $('Prepare Review Outcome').first().json.reason_code || 'llm_failed',\n} }];"
+      },
+      "id": "cbb79447-7178-5aaa-b8d9-61c38cd58d0d",
+      "name": "Build Technical Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Attach Google OAuth2 credentials after import. The workflow clears action and increments attempt before any re-validation; the resulting blank-action row is ignored by the trigger filter.",
+        "height": 220,
+        "width": 360,
+        "color": 5
+      },
+      "id": "46d527d4-0ee4-5a6a-a5be-0fc798ac78ba",
+      "name": "Setup Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        80,
+        840
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Review Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter Pending Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Pending Action": {
+      "main": [
+        [
+          {
+            "node": "Clear Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Action": {
+      "main": [
+        [
+          {
+            "node": "Reject?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reject?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Reject",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Revalidation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Reject": {
+      "main": [
+        [
+          {
+            "node": "Resolve Review Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Review Rejected": {
+      "main": [
+        [
+          {
+            "node": "Prepare Rejected Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Rejected Processed": {
+      "main": [
+        [
+          {
+            "node": "Update Processed Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Processed Rejected": {
+      "main": [
+        [
+          {
+            "node": "Prepare Reject Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Reject Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Rejected": {
+      "main": [
+        [
+          {
+            "node": "Build Reject Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Revalidation": {
+      "main": [
+        [
+          {
+            "node": "Validate Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Review": {
+      "main": [
+        [
+          {
+            "node": "Prepare Review Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Outcome": {
+      "main": [
+        [
+          {
+            "node": "Written?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Review?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Technical?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Written?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Revalidated Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Revalidated Invoice": {
+      "main": [
+        [
+          {
+            "node": "Upsert Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Invoice": {
+      "main": [
+        [
+          {
+            "node": "Prepare Review Written Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Written Processed": {
+      "main": [
+        [
+          {
+            "node": "Update Processed Written",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Processed Written": {
+      "main": [
+        [
+          {
+            "node": "Prepare Resolve Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Resolve Review": {
+      "main": [
+        [
+          {
+            "node": "Resolve Review Written",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Review Written": {
+      "main": [
+        [
+          {
+            "node": "Prepare Written Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Written Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Written",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Written": {
+      "main": [
+        [
+          {
+            "node": "Build Written Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Revalidation Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Revalidation Failure": {
+      "main": [
+        [
+          {
+            "node": "Update Review Pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Review Pending": {
+      "main": [
+        [
+          {
+            "node": "Prepare Pending Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Pending Processed": {
+      "main": [
+        [
+          {
+            "node": "Update Processed Pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Processed Pending": {
+      "main": [
+        [
+          {
+            "node": "Prepare Revalidation Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Revalidation Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Revalidation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Revalidation": {
+      "main": [
+        [
+          {
+            "node": "Build Review Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Technical?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Review Technical",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Technical": {
+      "main": [
+        [
+          {
+            "node": "Update Processed Technical",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Processed Technical": {
+      "main": [
+        [
+          {
+            "node": "Prepare Technical Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Technical Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Technical",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Technical": {
+      "main": [
+        [
+          {
+            "node": "Build Technical Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "404460d3-00b7-5aee-948a-6caa0fab861d",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

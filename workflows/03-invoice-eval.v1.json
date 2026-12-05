@@ -1,0 +1,687 @@
+{
+  "name": "03-invoice-eval.v1",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "doc2json-eval",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "f1096da1-8276-5884-b745-8422193a0b2f",
+      "name": "Eval Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        80,
+        140
+      ],
+      "webhookId": "e9aadaed-5113-5c37-95b3-e1e7fa76baea"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const body = $json.body || $json;\nreturn [{\n  json: {\n    sample_id: body.sample_id || '',\n    filename: body.filename || '',\n    content_base64: body.content_base64 || '',\n    prompt_version: body.prompt_version || '1.0',\n    schema_version: body.schema_version || '1.0',\n    started_at: Date.now(),\n  },\n}];"
+      },
+      "id": "a07ce808-987b-5845-9494-44bb45aff94c",
+      "name": "Capture Eval Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        340,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "/data/prompts/*.md",
+        "options": {}
+      },
+      "id": "5f6f53e7-a714-5ed9-b71f-2f67053963fd",
+      "name": "Read Prompt Files",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        600,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\nconst looksBase64 = (text) =>\n  typeof text === 'string' && text.trim().length > 0 && /^[A-Za-z0-9+/=\\s]+$/.test(text);\nconst MIN_PROMPT_CHARS = 200;\n// Same resolver as workflow 01: when binary.data is only a placeholder, the payload\n// stays on the mounted volume instead of travelling inside the item.\nconst readText = (file) => {\n  const raw = file?.data ?? '';\n  if (looksBase64(raw)) return Buffer.from(String(raw), 'base64').toString('utf8');\n  const target =\n    file?.filePath ||\n    file?.resolvedPath ||\n    (file?.directory && file?.fileName ? path.join(file.directory, file.fileName) : '');\n  if (target && fs.existsSync(target)) return fs.readFileSync(target, 'utf8');\n  throw new Error(\n    `Cannot read ${file?.fileName || 'mounted file'}: unsupported binary shape ` +\n      `(placeholder ${JSON.stringify(String(raw).slice(0, 24))}, path ${target || 'none'})`\n  );\n};\nconst files = $input.all().map((item) => {\n  const file = item.binary?.data || { data: item.json?.data, fileName: item.json?.fileName };\n  return { fileName: String(item.json?.fileName || file.fileName || ''), file };\n});\nconst loadPrompt = (needle) => {\n  const hit = files.find((file) => file.fileName.includes(needle));\n  if (!hit) throw new Error(`Prompt ${needle} is not mounted under /data/prompts`);\n  const text = readText(hit.file);\n  if (text.trim().length < MIN_PROMPT_CHARS) {\n    throw new Error(`Prompt ${needle} is too short (${text.trim().length} chars)`);\n  }\n  return text;\n};\nconst request = $('Capture Eval Request').first().json;\nconst classification_prompt = loadPrompt('classification-v1.0');\nconst extraction_prompt = loadPrompt('extraction-v1.1');\nreturn [{ json: { request, classification_prompt, extraction_prompt } }];"
+      },
+      "id": "be075eea-0305-588a-92ac-a8ecc3a2f767",
+      "name": "Bundle Prompts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "/data/schemas/*.json",
+        "options": {}
+      },
+      "id": "0cf6a96c-4239-5133-968d-23d2926f4adf",
+      "name": "Read Schema Files",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\nconst looksBase64 = (text) =>\n  typeof text === 'string' && text.trim().length > 0 && /^[A-Za-z0-9+/=\\s]+$/.test(text);\nconst readText = (file) => {\n  const raw = file?.data ?? '';\n  if (looksBase64(raw)) return Buffer.from(String(raw), 'base64').toString('utf8');\n  const target =\n    file?.filePath ||\n    file?.resolvedPath ||\n    (file?.directory && file?.fileName ? path.join(file.directory, file.fileName) : '');\n  if (target && fs.existsSync(target)) return fs.readFileSync(target, 'utf8');\n  throw new Error(\n    `Cannot read ${file?.fileName || 'mounted file'}: unsupported binary shape ` +\n      `(placeholder ${JSON.stringify(String(raw).slice(0, 24))}, path ${target || 'none'})`\n  );\n};\nconst files = $input.all().map((item) => {\n  const file = item.binary?.data || { data: item.json?.data, fileName: item.json?.fileName };\n  return { fileName: String(item.json?.fileName || file.fileName || ''), file };\n});\nconst loadText = (needle) => {\n  const hit = files.find((file) => file.fileName.includes(needle));\n  return hit ? readText(hit.file) : '';\n};\nconst prompts = $('Bundle Prompts').first().json;\nconst parseSchema = (name) => {\n  const text = loadText(name);\n  try {\n    return JSON.parse(text);\n  } catch (error) {\n    throw new Error(`Schema ${name} is not valid JSON (${text.length} chars): ${text.slice(0, 60)}`);\n  }\n};\nreturn [{\n  json: {\n    ...prompts,\n    classification_schema: parseSchema('document_classification.schema.json'),\n    invoice_schema: parseSchema('invoice.schema.json'),\n  },\n}];"
+      },
+      "id": "b0dd3256-adce-53e8-9505-5aaafef306af",
+      "name": "Bundle Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://service:8000/extract-text",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content_base64: $json.request.content_base64, filename: $json.request.filename }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "4dc66988-8934-5d7a-949a-c4c2d61ca08d",
+      "name": "Extract Text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1640,
+        140
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst request = $('Capture Eval Request').first().json;\nconst text = String(body?.text || '');\nif (!response.error && Number(response.statusCode || 200) === 200 && text.trim()) {\n  return [{ json: { kind: 'continue', text } }];\n}\nconst reason = body?.reason_code || (response.error ? 'ocr_failed' : 'empty_text');\nreturn [{\n  json: {\n    final: true,\n    classification: null,\n    extraction: null,\n    validation: null,\n    error: reason,\n  },\n}];"
+      },
+      "id": "b019f101-922b-5033-bb07-206b5e38505c",
+      "name": "Handle Extract Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1900,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85848201-5d34-5e4b-a7b7-914aa8c0ea57",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "continue",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6b3079e2-7eb0-51aa-b933-97c85959bcba",
+      "name": "Text Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2160,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $('Bundle Config').first().json;\nconst body = {\n  model: $env.OPENAI_MODEL,\n  temperature: 0,\n  messages: [\n    { role: 'system', content: cfg.classification_prompt },\n    { role: 'user', content: $json.text },\n  ],\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'document_classification',\n      strict: true,\n      schema: cfg.classification_schema,\n    },\n  },\n};\nreturn [{ json: { text: $json.text, openai_body: body } }];"
+      },
+      "id": "cd62d03f-18ef-543e-8868-27c487ebb407",
+      "name": "Prepare Classification Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL || 'https://api.openai.com/v1/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.openai_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "0bbf16c7-98db-56f5-aaea-99c3cc527c08",
+      "name": "OpenAI Classification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2680,
+        140
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst ctx = $('Prepare Classification Request').first().json;\nlet classification = null;\ntry {\n  const content = body?.choices?.[0]?.message?.content;\n  classification = content ? JSON.parse(content) : null;\n} catch (error) {\n  classification = null;\n}\nif (response.error || Number(response.statusCode || 200) !== 200 || !classification) {\n  return [{ json: { final: true, classification: null, extraction: null, validation: null, error: 'llm_failed' } }];\n}\nif (classification.doc_type !== 'invoice') {\n  return [{\n    json: {\n      final: true,\n      classification,\n      extraction: null,\n      validation: {\n        schema: 'skip',\n        classification: 'fail',\n        arithmetic: 'skip',\n        confidence: 'skip',\n        reason_codes: [classification.doc_type === 'unknown' ? 'classification_unknown' : 'non_invoice'],\n      },\n      error: null,\n    },\n  }];\n}\nreturn [{ json: { kind: 'continue', text: ctx.text, classification } }];"
+      },
+      "id": "51d4aea7-5d08-5982-a1e7-662749aa4a73",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2940,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85848201-5d34-5e4b-a7b7-914aa8c0ea57",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "continue",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d2e2b497-4d9b-542e-ac88-4ba78af27665",
+      "name": "Extraction Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        3200,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $('Bundle Config').first().json;\nconst body = {\n  model: $env.OPENAI_MODEL,\n  temperature: 0,\n  messages: [\n    { role: 'system', content: cfg.extraction_prompt },\n    { role: 'user', content: $json.text },\n  ],\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'invoice_extraction',\n      strict: true,\n      schema: cfg.invoice_schema,\n    },\n  },\n};\nreturn [{ json: { classification: $json.classification, openai_body: body } }];"
+      },
+      "id": "d34dc552-a5b3-567b-bece-7460cf1637f4",
+      "name": "Prepare Extraction Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3460,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL || 'https://api.openai.com/v1/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.openai_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "660f957b-d29c-59fc-adc2-dae2111c3133",
+      "name": "OpenAI Extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3720,
+        140
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst ctx = $('Prepare Extraction Request').first().json;\nlet extraction = null;\ntry {\n  const content = body?.choices?.[0]?.message?.content;\n  extraction = content ? JSON.parse(content) : null;\n} catch (error) {\n  extraction = null;\n}\nif (response.error || Number(response.statusCode || 200) !== 200 || !extraction) {\n  return [{ json: { final: true, classification: ctx.classification, extraction: null, validation: null, error: 'llm_failed' } }];\n}\nreturn [{ json: { kind: 'continue', classification: ctx.classification, extraction } }];"
+      },
+      "id": "a7a9e821-2067-58f0-9cc8-2fa17425bf50",
+      "name": "Parse Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3980,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85848201-5d34-5e4b-a7b7-914aa8c0ea57",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "continue",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c1470f0e-0e63-5228-b221-3af2a4557ca7",
+      "name": "Extraction Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        4240,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{\n  json: {\n    classification: $json.classification,\n    extraction: $json.extraction,\n    validate_body: {\n      classification: $json.classification,\n      extraction: $json.extraction,\n    },\n  },\n}];"
+      },
+      "id": "b8bbe2df-7e93-53f0-b8cc-755d3343fcd9",
+      "name": "Prepare Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://service:8000/validate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.validate_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "cc9dd024-8823-5fec-ac00-c7f4d4a7d6d4",
+      "name": "Validate Document",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        4760,
+        140
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst ctx = $('Prepare Validate Request').first().json;\nif (response.error || Number(response.statusCode || 200) !== 200 || !body) {\n  return [{ json: { final: true, classification: ctx.classification, extraction: ctx.extraction, validation: null, error: 'llm_failed' } }];\n}\nreturn [{\n  json: {\n    final: true,\n    classification: ctx.classification,\n    extraction: ctx.extraction,\n    validation: {\n      schema: body.checks?.schema || 'skip',\n      classification: body.checks?.classification || 'skip',\n      arithmetic: body.checks?.arithmetic || 'skip',\n      confidence: body.checks?.confidence || 'skip',\n      reason_codes: body.reason_codes || [],\n    },\n    error: null,\n  },\n}];"
+      },
+      "id": "b44e30e0-c637-5582-811c-bfed57fc7660",
+      "name": "Prepare Validation Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5020,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const request = $('Capture Eval Request').first().json;\nconst input = $json;\nreturn [{\n  json: {\n    sample_id: request.sample_id,\n    classification: input.classification || null,\n    extraction: input.extraction || null,\n    validation: input.validation || null,\n    versions: {\n      prompt: request.prompt_version,\n      schema: request.schema_version,\n      workflow: '03-invoice-eval.v1',\n    },\n    latency_ms: Date.now() - request.started_at,\n    error: input.error || null,\n  },\n}];"
+      },
+      "id": "2a459a6d-c778-56a8-828f-da61db16c837",
+      "name": "Build Eval Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Read-only evaluation flow: no Sheets, Gmail or notifications. Attach the model HTTP Header Auth and OCR.space X-OCR-API-Key credentials after import.",
+        "height": 220,
+        "width": 360,
+        "color": 5
+      },
+      "id": "04bbccd9-8099-5828-88c5-79cc390250dd",
+      "name": "Setup Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        80,
+        390
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Eval Webhook": {
+      "main": [
+        [
+          {
+            "node": "Capture Eval Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Eval Request": {
+      "main": [
+        [
+          {
+            "node": "Read Prompt Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Prompt Files": {
+      "main": [
+        [
+          {
+            "node": "Bundle Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bundle Prompts": {
+      "main": [
+        [
+          {
+            "node": "Read Schema Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Schema Files": {
+      "main": [
+        [
+          {
+            "node": "Bundle Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bundle Config": {
+      "main": [
+        [
+          {
+            "node": "Extract Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Text": {
+      "main": [
+        [
+          {
+            "node": "Handle Extract Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Extract Response": {
+      "main": [
+        [
+          {
+            "node": "Text Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text Ready?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Classification Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Eval Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Classification Request": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Classification": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "Extraction Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction Needed?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Extraction Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Eval Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Extraction Request": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Extraction": {
+      "main": [
+        [
+          {
+            "node": "Parse Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Extraction": {
+      "main": [
+        [
+          {
+            "node": "Extraction Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction Ready?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Validate Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Eval Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Validate Request": {
+      "main": [
+        [
+          {
+            "node": "Validate Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Document": {
+      "main": [
+        [
+          {
+            "node": "Prepare Validation Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Validation Outcome": {
+      "main": [
+        [
+          {
+            "node": "Build Eval Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "184cc114-938a-59ce-a60a-36ab34817023",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

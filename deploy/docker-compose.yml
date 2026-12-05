@@ -1,0 +1,97 @@
+# Deployment entry point. Run from the repo root:
+#   docker compose -f deploy/docker-compose.yml up -d --build
+# Paths are relative to this file; `name` pins the project so volumes stay
+# doc2json-pipeline_* regardless of the directory compose is invoked from.
+name: doc2json-pipeline
+
+services:
+  # Docker creates named volumes owned by root, but n8n runs as uid 1000, so the
+  # CSV fallback (CSV_OUTPUT_DIR) cannot write until the volume is handed over.
+  out-init:
+    image: n8nio/n8n:${N8N_VERSION:?pin a version in deploy/.env}
+    user: "0:0"
+    entrypoint: ["sh", "-c", "chown -R 1000:1000 /data/out"]
+    restart: "no"
+    volumes:
+      - data_out:/data/out
+
+  n8n:
+    image: n8nio/n8n:${N8N_VERSION:?pin a version in deploy/.env}
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    depends_on:
+      service:
+        condition: service_healthy
+      out-init:
+        condition: service_completed_successfully
+    environment:
+      N8N_ENCRYPTION_KEY: "${N8N_ENCRYPTION_KEY:?run 'openssl rand -hex 32'}"
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-UTC}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      CONFIDENCE_DOC_TYPE: ${CONFIDENCE_DOC_TYPE:-0.9}
+      CONFIDENCE_TOTAL: ${CONFIDENCE_TOTAL:-0.9}
+      CONFIDENCE_DUE_DATE: ${CONFIDENCE_DUE_DATE:-0.85}
+      CONFIDENCE_VENDOR: ${CONFIDENCE_VENDOR:-0.85}
+      CONFIDENCE_OTHER: ${CONFIDENCE_OTHER:-0.5}
+      SHEETS_ENABLED: ${SHEETS_ENABLED:-true}
+      SHEETS_WORKBOOK_ID: ${SHEETS_WORKBOOK_ID:-}
+      GMAIL_ENABLED: ${GMAIL_ENABLED:-false}
+      CSV_OUTPUT_DIR: ${CSV_OUTPUT_DIR:-/data/out}
+      N8N_RESTRICT_FILE_ACCESS_TO: ${N8N_RESTRICT_FILE_ACCESS_TO:-/home/node/.n8n-files;/data/prompts;/data/schemas;/data/out}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      # "none" keeps the studio database small; the recording flow needs "all"
+      # because shot 3 opens a saved execution from the UI.
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: ${EXECUTIONS_DATA_SAVE_ON_SUCCESS:-none}
+      EXECUTIONS_DATA_SAVE_ON_PROGRESS: "false"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      N8N_DEFAULT_BINARY_DATA_MODE: ${N8N_DEFAULT_BINARY_DATA_MODE:-default}
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: ${N8N_BLOCK_ENV_ACCESS_IN_NODE:-false}
+      N8N_BLOCK_FILE_ACCESS_TO_N8N_FILES: "true"
+      # n8n 2.x runs Code nodes in a task runner that blocks require() by default.
+      # crypto builds event ids; fs and path resolve mounted prompts and schemas,
+      # which arrive as a 'filesystem-v2' pointer when the mode is not inline.
+      NODE_FUNCTION_ALLOW_BUILTIN: ${NODE_FUNCTION_ALLOW_BUILTIN:-crypto,fs,path}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - data_out:/data/out
+      - ../workflows:/data/workflows:ro
+      - ../prompts:/data/prompts:ro
+      - ../schemas:/data/schemas:ro
+      - ../config:/data/config:ro
+
+  service:
+    build: ../service
+    restart: unless-stopped
+    environment:
+      OCR_PROVIDER: ${OCR_PROVIDER:-ocr_space}
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-UTC}
+      CONFIDENCE_DOC_TYPE: ${CONFIDENCE_DOC_TYPE:-0.9}
+      CONFIDENCE_TOTAL: ${CONFIDENCE_TOTAL:-0.9}
+      CONFIDENCE_DUE_DATE: ${CONFIDENCE_DUE_DATE:-0.85}
+      CONFIDENCE_VENDOR: ${CONFIDENCE_VENDOR:-0.85}
+      CONFIDENCE_OTHER: ${CONFIDENCE_OTHER:-0.5}
+      EVAL_WEBHOOK_URL: ${EVAL_WEBHOOK_URL:-http://n8n:5678/webhook/doc2json-eval}
+      CSV_OUTPUT_DIR: ${CSV_OUTPUT_DIR:-/data/out}
+    volumes:
+      - ../:/app
+      - ../prompts:/app/prompts:ro
+      - ../schemas:/app/schemas:ro
+      - ../config:/app/config:ro
+      - data_out:/data/out
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  n8n_data:
+  data_out:

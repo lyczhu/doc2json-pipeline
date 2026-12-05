@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://doc2json.local/schemas/invoice.schema.json",
+  "title": "Invoice extraction",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "doc_type",
+    "vendor_raw",
+    "vendor",
+    "invoice_number",
+    "issue_date",
+    "due_date",
+    "currency",
+    "line_items",
+    "subtotal",
+    "tax",
+    "total_amount",
+    "confidence"
+  ],
+  "properties": {
+    "doc_type": {
+      "const": "invoice"
+    },
+    "vendor_raw": {
+      "type": "string"
+    },
+    "vendor": {
+      "type": "string"
+    },
+    "invoice_number": {
+      "type": "string"
+    },
+    "issue_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "due_date": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "line_items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "description",
+          "quantity",
+          "unit_price",
+          "amount",
+          "confidence"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "number"
+          },
+          "unit_price": {
+            "type": "number"
+          },
+          "amount": {
+            "type": "number"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      }
+    },
+    "subtotal": {
+      "type": "number"
+    },
+    "tax": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "total_amount": {
+      "type": "number"
+    },
+    "confidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vendor_raw",
+        "vendor",
+        "invoice_number",
+        "issue_date",
+        "due_date",
+        "currency",
+        "subtotal",
+        "tax",
+        "total_amount"
+      ],
+      "properties": {
+        "vendor_raw": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "vendor": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "invoice_number": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "issue_date": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "due_date": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "currency": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "subtotal": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tax": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "total_amount": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    }
+  }
+}

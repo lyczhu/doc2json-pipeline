@@ -1,0 +1,2051 @@
+{
+  "name": "01-invoice-intake.v1",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Invoice intake",
+        "formDescription": "Upload one invoice PDF.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Invoice PDF",
+              "fieldName": "document",
+              "fieldType": "file",
+              "requiredField": true,
+              "multipleFiles": false,
+              "acceptFileTypes": ".pdf"
+            }
+          ]
+        },
+        "responseMode": "lastNode",
+        "options": {
+          "path": "invoice-intake"
+        }
+      },
+      "id": "dbc5870e-940a-5cb9-ad56-f4dd0e10afb5",
+      "name": "Form Trigger",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.6,
+      "position": [
+        80,
+        290
+      ],
+      "webhookId": "f3241876-d43e-5874-8866-207bc1b3c673"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "event": "messageReceived",
+        "simple": true,
+        "maxResults": 10,
+        "filters": {
+          "q": "has:attachment -in:spam -in:trash -is:draft",
+          "includeSpamTrash": false
+        },
+        "options": {}
+      },
+      "id": "7f86fe17-4fa1-5758-bf93-1660bcbd735e",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        80,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f19e2b34-c075-5b83-9d47-8a1e6c2f3b05",
+              "leftValue": "={{ ($env.GMAIL_ENABLED || 'false').toLowerCase() === 'true' }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5c8b3f21-60d4-5a97-8e13-2f7a4b1c9d60",
+      "name": "Gmail Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        210,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "message",
+        "operation": "get",
+        "messageId": "={{ $json.id }}",
+        "simple": false,
+        "options": {
+          "downloadAttachments": true,
+          "dataPropertyAttachmentsPrefixName": "attachment_"
+        }
+      },
+      "id": "c7620cfe-3c07-5be1-aa27-f6d76b3a5b4c",
+      "name": "Gmail Get Message",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        340,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "5f12dbc6-e534-51ad-b92f-2e26248fa975",
+              "name": "source",
+              "value": "upload",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "42a07422-d1e1-5f8f-aa35-6d3d685e3dea",
+      "name": "Mark Upload Source",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        340,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c5f1a538-9cfd-5bf6-ab2c-506747fdbbc5",
+              "name": "source",
+              "value": "gmail",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "76ee7881-f69b-57a3-a109-3d83b8851d03",
+      "name": "Mark Gmail Source",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        600,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst output = [];\nfor (const item of $input.all()) {\n  const binary = item.binary || {};\n  const key = Object.keys(binary).find(\n    (name) => name === 'document' || name.startsWith('attachment_')\n  );\n  if (!key) continue;\n  const file = binary[key];\n  const buffer = Buffer.from(file.data, 'base64');\n  const filename = file.fileName || item.json.filename || 'invoice.pdf';\n  const mime = String(file.mimeType || '').toLowerCase();\n  if (!filename.toLowerCase().endsWith('.pdf')) continue;\n  if (mime && !mime.includes('pdf')) continue;\n  if (buffer.length > 10 * 1024 * 1024) continue;\n  // In binary modes that keep payloads outside the item, binary.data is a pointer\n  // such as 'filesystem-v2:workflows/<id>/executions/<id>/binary_data/<uuid>'. Base64-\n  // decoding it yields ~9 bytes, so every document would hash to the same doc_id and\n  // dedup plus audit would break silently. fileSize is not exposed to Code nodes, so\n  // the pointer shape is the reliable signal; a genuinely corrupt PDF keeps an inline\n  // payload and is left to /extract-text, which routes it to review.\n  const raw = String(file.data ?? '');\n  const declared = Number(file.fileSize);\n  const pointerLike = /^(filesystem|s3|azure|database|google)(-v\\d+)?:/i.test(raw) || /^filesystem-v\\d+$/.test(raw);\n  if (pointerLike || (Number.isFinite(declared) && declared > 0 && declared !== buffer.length)) {\n    throw new Error(\n      `${filename}: binary payload is not inline (decoded ${buffer.length} bytes, binary.data ` +\n        `${JSON.stringify(raw.slice(0, 40))}); N8N_DEFAULT_BINARY_DATA_MODE must keep payloads ` +\n        `inline because the intake leg hashes the bytes inside a Code node`\n    );\n  }\n  const doc_id = crypto.createHash('sha256').update(buffer).digest('hex');\n  output.push({\n    json: {\n      source: item.json.source || 'upload',\n      filename,\n      content_base64: buffer.toString('base64'),\n      file_size: buffer.length,\n      doc_id,\n      first_seen_at: new Date().toISOString(),\n    },\n  });\n  break;\n}\nreturn output;"
+      },
+      "id": "e736aef0-c995-5300-90c4-87a445adace6",
+      "name": "Normalize Intake",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "86bc13f0-981d-5573-8f43-cb597cab43ce",
+              "leftValue": "={{ ($env.SHEETS_ENABLED || 'true').toLowerCase() !== 'false' }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "378d7c11-ecdb-5e9a-937d-4854c18f5378",
+      "name": "Sheets Enabled",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1120,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "filtersUI": {},
+        "combineFilters": "AND",
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "aaf05f73-7e99-57a8-a2d8-8f9c2977fb8e",
+      "name": "Read Processed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1380,
+        215
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const doc = $('Normalize Intake').first().json;\nconst rows = $input.all().map((item) => item.json).filter((row) => row && row.doc_id);\nreturn [{ json: { ...doc, duplicate: rows.some((row) => row.doc_id === doc.doc_id) } }];"
+      },
+      "id": "3098d317-403a-59d8-8926-1ec86f8d5b7a",
+      "name": "Check Duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "348f54eb-daa5-5c2f-be1e-106294810ba9",
+              "leftValue": "={{ $json.duplicate }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a3bbfcb7-51c8-5fad-b288-4f85d64af6e5",
+      "name": "Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1900,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const doc = $('Normalize Intake').first().json;\nreturn [{\n  json: {\n    kind: 'duplicate',\n    doc,\n    classification: null,\n    extraction: null,\n    validation: null,\n    model_payload: {},\n    reason_code: 'duplicate_skipped',\n    problem_fields: [],\n    event_type: 'duplicate_skipped',\n    summary_message: 'duplicate_skipped',\n  },\n}];"
+      },
+      "id": "08dc5bfa-407f-5697-af20-ef5290656f50",
+      "name": "Prepare Duplicate Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        365
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "913cd93e-e07f-5275-bb93-37c2ed7b400c",
+      "name": "Upsert Processed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2420,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const doc = $json;\nconst now = new Date().toISOString();\nreturn [{\n  json: {\n    doc_id: doc.doc_id,\n    source: doc.source,\n    filename: doc.filename,\n    status: 'processing',\n    reason_code: '',\n    attempt: 1,\n    first_seen_at: doc.first_seen_at || now,\n    updated_at: now,\n  },\n}];"
+      },
+      "id": "68a4eef4-6757-5aeb-a0c3-a6c552e29dd4",
+      "name": "Prepare Processed Processing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "/data/prompts/*.md",
+        "options": {}
+      },
+      "id": "dd518990-a8f7-5949-a22c-0e0cf0870cdb",
+      "name": "Read Prompt Files",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        2680,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\nconst looksBase64 = (text) =>\n  typeof text === 'string' && text.trim().length > 0 && /^[A-Za-z0-9+/=\\s]+$/.test(text);\nconst MIN_PROMPT_CHARS = 200;\n// When the binary mode keeps payloads outside the item, binary.data is only a placeholder\n// ('filesystem-v2') and the content stays on disk under directory + fileName.\nconst readText = (file) => {\n  const raw = file?.data ?? '';\n  if (looksBase64(raw)) return Buffer.from(String(raw), 'base64').toString('utf8');\n  const target =\n    file?.filePath ||\n    file?.resolvedPath ||\n    (file?.directory && file?.fileName ? path.join(file.directory, file.fileName) : '');\n  if (target && fs.existsSync(target)) return fs.readFileSync(target, 'utf8');\n  throw new Error(\n    `Cannot read ${file?.fileName || 'mounted file'}: unsupported binary shape ` +\n      `(placeholder ${JSON.stringify(String(raw).slice(0, 24))}, path ${target || 'none'})`\n  );\n};\nconst files = $input.all().map((item) => {\n  const file = item.binary?.data || { data: item.json?.data, fileName: item.json?.fileName };\n  return { fileName: String(item.json?.fileName || file.fileName || ''), file };\n});\nconst loadPrompt = (needle) => {\n  const hit = files.find((file) => file.fileName.includes(needle));\n  if (!hit) throw new Error(`Prompt ${needle} is not mounted under /data/prompts`);\n  const text = readText(hit.file);\n  if (text.trim().length < MIN_PROMPT_CHARS) {\n    throw new Error(`Prompt ${needle} is too short (${text.trim().length} chars)`);\n  }\n  return text;\n};\nconst doc = $('Normalize Intake').first().json;\nconst classification_prompt = loadPrompt('classification-v1.0');\nconst extraction_prompt = loadPrompt('extraction-v1.1');\nreturn [{ json: { doc, classification_prompt, extraction_prompt } }];"
+      },
+      "id": "51bbd435-008d-5c6e-8d7b-57b05eb447dc",
+      "name": "Bundle Prompts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2940,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "fileSelector": "/data/schemas/*.json",
+        "options": {}
+      },
+      "id": "e6b511a4-e614-5f0d-a80a-58dd3b44adc7",
+      "name": "Read Schema Files",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        3200,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\nconst looksBase64 = (text) =>\n  typeof text === 'string' && text.trim().length > 0 && /^[A-Za-z0-9+/=\\s]+$/.test(text);\n// Same resolver as Bundle Prompts: when binary.data carries only a placeholder, the\n// payload must be read back from directory + fileName.\nconst readText = (file) => {\n  const raw = file?.data ?? '';\n  if (looksBase64(raw)) return Buffer.from(String(raw), 'base64').toString('utf8');\n  const target =\n    file?.filePath ||\n    file?.resolvedPath ||\n    (file?.directory && file?.fileName ? path.join(file.directory, file.fileName) : '');\n  if (target && fs.existsSync(target)) return fs.readFileSync(target, 'utf8');\n  throw new Error(\n    `Cannot read ${file?.fileName || 'mounted file'}: unsupported binary shape ` +\n      `(placeholder ${JSON.stringify(String(raw).slice(0, 24))}, path ${target || 'none'})`\n  );\n};\nconst files = $input.all().map((item) => {\n  const file = item.binary?.data || { data: item.json?.data, fileName: item.json?.fileName };\n  return { fileName: String(item.json?.fileName || file.fileName || ''), file };\n});\nconst loadText = (needle) => {\n  const hit = files.find((file) => file.fileName.includes(needle));\n  return hit ? readText(hit.file) : '';\n};\nconst prompts = $('Bundle Prompts').first().json;\nconst parseSchema = (name) => {\n  const text = loadText(name);\n  try {\n    return JSON.parse(text);\n  } catch (error) {\n    throw new Error(`Schema ${name} is not valid JSON (${text.length} chars): ${text.slice(0, 60)}`);\n  }\n};\nconst classification_schema = parseSchema('document_classification.schema.json');\nconst invoice_schema = parseSchema('invoice.schema.json');\nreturn [{ json: { ...prompts, classification_schema, invoice_schema } }];"
+      },
+      "id": "d71c71c8-0e9a-5aed-b1df-4bca8571a315",
+      "name": "Bundle Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3460,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://service:8000/extract-text",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content_base64: $json.doc.content_base64, filename: $json.doc.filename }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "8ef935c7-f234-5bce-85ab-59a8567d13e2",
+      "name": "Extract Text",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3720,
+        215
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst status = Number(response.statusCode || 200);\nconst cfg = $('Bundle Config').first().json;\nconst doc = cfg.doc;\nconst text = String(body?.text || '');\nif (!response.error && status === 200 && text.trim()) {\n  return [{ json: { kind: 'continue', doc, text } }];\n}\nlet reason = body?.reason_code || '';\nif (!reason) {\n  if (response.error) reason = status === 504 ? 'ocr_timeout' : 'ocr_failed';\n  else if (status === 413) reason = 'document_exceeds_limits';\n  else if (!text.trim()) reason = 'empty_text';\n  else reason = 'ocr_failed';\n}\nconst review = ['document_exceeds_limits', 'unsupported_document', 'empty_text'].includes(reason);\nreturn [{\n  json: {\n    kind: review ? 'review' : 'technical',\n    doc,\n    classification: null,\n    extraction: null,\n    validation: null,\n    model_payload: {},\n    reason_code: reason,\n    problem_fields: ['document'],\n    event_type: review ? 'review_requested' : 'technical_error',\n    summary_message: reason,\n  },\n}];"
+      },
+      "id": "00028747-1052-54bf-aeef-5a7270d59d18",
+      "name": "Handle Extract Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3980,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85848201-5d34-5e4b-a7b7-914aa8c0ea57",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "continue",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f1cbc68d-eb45-5ed2-96a0-dd31e339aea6",
+      "name": "Text Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        4240,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $('Bundle Config').first().json;\nconst input = $json;\nconst body = {\n  model: $env.OPENAI_MODEL,\n  temperature: 0,\n  messages: [\n    { role: 'system', content: cfg.classification_prompt },\n    { role: 'user', content: input.text },\n  ],\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'document_classification',\n      strict: true,\n      schema: cfg.classification_schema,\n    },\n  },\n};\nreturn [{ json: { doc: input.doc, text: input.text, openai_body: body } }];"
+      },
+      "id": "7a288069-53d8-50d8-ba4a-f83ca7d88bc1",
+      "name": "Prepare Classification Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4500,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL || 'https://api.openai.com/v1/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.openai_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "0db4f745-1cac-5ea9-9b87-4c4666ff1727",
+      "name": "OpenAI Classification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        4760,
+        215
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst ctx = $('Prepare Classification Request').first().json;\nlet classification = null;\ntry {\n  const content = body?.choices?.[0]?.message?.content;\n  classification = content ? JSON.parse(content) : null;\n} catch (error) {\n  classification = null;\n}\nif (response.error || Number(response.statusCode || 200) !== 200 || !classification) {\n  return [{\n    json: {\n      kind: 'technical',\n      doc: ctx.doc,\n      classification: null,\n      extraction: null,\n      validation: null,\n      model_payload: {},\n      reason_code: 'llm_failed',\n      problem_fields: ['classification'],\n      event_type: 'technical_error',\n      summary_message: 'classification_failed',\n    },\n  }];\n}\nreturn [{ json: { kind: 'continue', doc: ctx.doc, text: ctx.text, classification } }];"
+      },
+      "id": "465bc6a2-e783-58d5-8c32-5605095d411a",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5020,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $json;\nif (input.kind !== 'continue') return [input];\nconst classification = input.classification;\nconst threshold = Number($env.CONFIDENCE_DOC_TYPE || 0.9);\nlet reason = '';\nif (classification.doc_type === 'not_invoice') reason = 'non_invoice';\nelse if (classification.doc_type === 'unknown') reason = 'classification_unknown';\nelse if (Number(classification.confidence) < threshold) reason = 'classification_low_confidence';\nif (reason) {\n  return [{\n    json: {\n      kind: 'review',\n      doc: input.doc,\n      classification,\n      extraction: null,\n      validation: null,\n      model_payload: {},\n      reason_code: reason,\n      problem_fields: ['doc_type'],\n      event_type: 'review_requested',\n      summary_message: reason,\n    },\n  }];\n}\nreturn [{ json: input }];"
+      },
+      "id": "35507f5f-96ad-510f-ba45-7aa975fae49e",
+      "name": "Classify Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85848201-5d34-5e4b-a7b7-914aa8c0ea57",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "continue",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "48b2b6bf-ff9b-5f2c-a53d-9b1590b67783",
+      "name": "Invoice Classification?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        5540,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $('Bundle Config').first().json;\nconst input = $json;\nconst body = {\n  model: $env.OPENAI_MODEL,\n  temperature: 0,\n  messages: [\n    { role: 'system', content: cfg.extraction_prompt },\n    { role: 'user', content: input.text },\n  ],\n  response_format: {\n    type: 'json_schema',\n    json_schema: {\n      name: 'invoice_extraction',\n      strict: true,\n      schema: cfg.invoice_schema,\n    },\n  },\n};\nreturn [{\n  json: {\n    doc: input.doc,\n    text: input.text,\n    classification: input.classification,\n    openai_body: body,\n  },\n}];"
+      },
+      "id": "8c6efcf4-581a-576e-9189-b0bcca389f2a",
+      "name": "Prepare Extraction Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5800,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL || 'https://api.openai.com/v1/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.openai_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "87f63e70-4168-59c6-ae8f-3cc9d039780a",
+      "name": "OpenAI Extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        6060,
+        215
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst ctx = $('Prepare Extraction Request').first().json;\nlet extraction = null;\ntry {\n  const content = body?.choices?.[0]?.message?.content;\n  extraction = content ? JSON.parse(content) : null;\n} catch (error) {\n  extraction = null;\n}\nif (response.error || Number(response.statusCode || 200) !== 200 || !extraction) {\n  return [{\n    json: {\n      kind: 'technical',\n      doc: ctx.doc,\n      classification: ctx.classification,\n      extraction: null,\n      validation: null,\n      model_payload: {},\n      reason_code: 'llm_failed',\n      problem_fields: ['extraction'],\n      event_type: 'technical_error',\n      summary_message: 'extraction_failed',\n    },\n  }];\n}\nreturn [{\n  json: {\n    kind: 'continue',\n    doc: ctx.doc,\n    classification: ctx.classification,\n    extraction,\n  },\n}];"
+      },
+      "id": "b9163537-48ca-58db-b8f1-b87587c33312",
+      "name": "Parse Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6320,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "85848201-5d34-5e4b-a7b7-914aa8c0ea57",
+              "leftValue": "={{ $json.kind || 'missing' }}",
+              "rightValue": "continue",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2e7082e7-49dc-5bf1-b0f4-d7a137425408",
+      "name": "Extraction Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        6580,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $json;\nconst body = {\n  classification: input.classification,\n  extraction: input.extraction,\n};\nreturn [{ json: { doc: input.doc, classification: input.classification, extraction: input.extraction, validate_body: body } }];"
+      },
+      "id": "1b49828f-8d24-534d-b355-79ab6e677d51",
+      "name": "Prepare Validate Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6840,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://service:8000/validate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.validate_body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "3c9aaaa6-b3ab-59c4-807f-56aa06052798",
+      "name": "Validate Document",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        7100,
+        215
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $json;\nconst body = response.body || response;\nconst ctx = $('Prepare Validate Request').first().json;\nif (response.error || Number(response.statusCode || 200) !== 200 || !body) {\n  return [{\n    json: {\n      kind: 'technical',\n      doc: ctx.doc,\n      classification: ctx.classification,\n      extraction: ctx.extraction,\n      validation: null,\n      model_payload: ctx.extraction,\n      reason_code: 'llm_failed',\n      problem_fields: ['validation'],\n      event_type: 'technical_error',\n      summary_message: 'validation_failed',\n    },\n  }];\n}\nconst ok = body.ok === true;\nreturn [{\n  json: {\n    kind: ok ? 'written' : 'review',\n    doc: ctx.doc,\n    classification: ctx.classification,\n    extraction: ctx.extraction,\n    validation: body,\n    model_payload: ctx.extraction,\n    reason_code: ok ? null : (body.reason_codes?.[0] || 'validation_failed'),\n    problem_fields: body.problem_fields || [],\n    event_type: ok ? 'written' : 'validation_failed',\n    summary_message: ok ? 'written' : (body.reason_codes || []).join(','),\n  },\n}];"
+      },
+      "id": "f56477d3-8d7c-5a14-a565-0a867d47a8bb",
+      "name": "Prepare Validation Outcome",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7360,
+        215
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "a4f1c0de-7b25-5c3e-9a10-1f2e3d4c5b60",
+                    "leftValue": "={{ ($env.SHEETS_ENABLED || 'true').toLowerCase() === 'false' ? 'csv' : ($json.kind || 'missing') }}",
+                    "rightValue": "written",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "written"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "b5e2d1ef-8c36-5d4f-8b21-2a3f4e5d6c71",
+                    "leftValue": "={{ ($env.SHEETS_ENABLED || 'true').toLowerCase() === 'false' ? 'csv' : ($json.kind || 'missing') }}",
+                    "rightValue": "review",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "review"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c6f3e2f0-9d47-5e50-9c32-3b4a5f6e7d82",
+                    "leftValue": "={{ ($env.SHEETS_ENABLED || 'true').toLowerCase() === 'false' ? 'csv' : ($json.kind || 'missing') }}",
+                    "rightValue": "duplicate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "duplicate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "d704f301-ae58-5f61-8d43-4c5b607f8e93",
+                    "leftValue": "={{ ($env.SHEETS_ENABLED || 'true').toLowerCase() === 'false' ? 'csv' : ($json.kind || 'missing') }}",
+                    "rightValue": "technical",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "technical"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "e8150412-bf69-5a72-9e54-5d6c71809fa4",
+                    "leftValue": "={{ ($env.SHEETS_ENABLED || 'true').toLowerCase() === 'false' ? 'csv' : ($json.kind || 'missing') }}",
+                    "rightValue": "csv",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "csv"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3d7b21c4-9a58-5f0e-8b12-6c4d2a7e9015",
+      "name": "Route Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        7750,
+        445
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const outcome = $json;\nconst doc = outcome.doc;\nconst status = outcome.kind === 'written' ? 'written' :\n  outcome.kind === 'review' ? 'pending_review' :\n  outcome.kind === 'duplicate' ? 'duplicate_skipped' : 'technical_error';\nconst row = [\n  doc.doc_id,\n  doc.source,\n  doc.filename,\n  status,\n  outcome.reason_code || '',\n  JSON.stringify(outcome.problem_fields || []),\n  new Date().toISOString(),\n].map((value) => `\"${String(value).replace(/\"/g, '\"\"')}\"`).join(',') + '\\n';\nreturn [{\n  json: { doc_id: doc.doc_id, status, reason_code: outcome.reason_code || '' },\n  binary: {\n    data: {\n      data: Buffer.from(row).toString('base64'),\n      mimeType: 'text/csv',\n      fileName: 'invoices.csv',\n    },\n  },\n}];"
+      },
+      "id": "1091eae2-805a-5cc8-a39a-5c8f06e72898",
+      "name": "Prepare CSV Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7880,
+        695
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $env.CSV_OUTPUT_DIR }}/invoices.csv",
+        "dataPropertyName": "data",
+        "options": {
+          "append": true
+        }
+      },
+      "id": "dea64786-6ec6-52d3-b7cd-8eceb1cda5f6",
+      "name": "Write CSV",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        8140,
+        695
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst outcome = $json;\nconst doc = outcome.doc;\nconst extraction = outcome.extraction;\nconst normalized = outcome.validation.normalized;\nconst now = new Date().toISOString();\nconst lineItems = normalized.line_items.map((item, index) => ({\n  ...item,\n  description: extraction.line_items[index]?.description || '',\n  confidence: extraction.line_items[index]?.confidence ?? 0,\n}));\nconst invoice = {\n  doc_id: doc.doc_id,\n  vendor: extraction.vendor,\n  vendor_id: normalized.vendor_id,\n  invoice_number: extraction.invoice_number,\n  invoice_number_key: normalized.invoice_number_key,\n  issue_date: extraction.issue_date,\n  due_date: extraction.due_date,\n  currency: extraction.currency,\n  subtotal: normalized.subtotal_minor,\n  tax: normalized.tax_minor,\n  total_amount: normalized.total_amount_minor,\n  line_items_json: JSON.stringify(lineItems),\n  confidence_json: JSON.stringify(extraction.confidence),\n  written_at: now,\n  source_file: doc.filename,\n};\nconst audit_event = {\n  event_id: crypto.randomUUID(),\n  doc_id: doc.doc_id,\n  event_type: 'written',\n  outcome: 'success',\n  reason_code: '',\n  detail_json: JSON.stringify({\n    filename: doc.filename,\n    source: doc.source,\n    checks: outcome.validation.checks,\n    vendor_id: normalized.vendor_id,\n    invoice_number_key: normalized.invoice_number_key,\n  }),\n  created_at: now,\n};\nreturn [{ json: { ...invoice, audit_event } }];"
+      },
+      "id": "9f7ecc37-53b3-58ef-abe7-710bb66309a2",
+      "name": "Prepare Invoice Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8140,
+        245
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "invoices"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "vendor_id",
+            "invoice_number_key"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "d4946131-8a30-5b93-8c00-f087fc9ef071",
+      "name": "Upsert Invoice",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        8400,
+        245
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const outcome = $('Route Outcome').first().json;\nconst now = new Date().toISOString();\nreturn [{ json: {\n  doc_id: outcome.doc.doc_id,\n  status: 'written',\n  reason_code: '',\n  updated_at: now,\n  audit_event: $('Prepare Invoice Row').first().json.audit_event,\n} }];"
+      },
+      "id": "f24393dd-ba50-5330-94b3-a5a1fabe1101",
+      "name": "Prepare Written Processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8660,
+        245
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "0f55aec0-fb24-5dfe-9e99-1708d1466e63",
+      "name": "Update Processed Written",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        8920,
+        245
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Invoice Row').first().json.audit_event }];"
+      },
+      "id": "07ab6f6d-d092-5e6c-9da7-549b6c02942a",
+      "name": "Prepare Written Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9180,
+        245
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "d84fa42b-3ed1-5f7b-bdfe-a6caf99f548e",
+      "name": "Audit Written",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        9440,
+        245
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst outcome = $json;\nconst doc = outcome.doc;\nconst classification = outcome.classification || {};\nconst extraction = outcome.extraction || {};\nconst now = new Date().toISOString();\nconst row = {\n  doc_id: doc.doc_id,\n  filename: doc.filename,\n  doc_type: classification.doc_type || extraction.doc_type || 'unknown',\n  doc_confidence: classification.confidence ?? 0,\n  reason_code: outcome.reason_code || '',\n  problem_fields: JSON.stringify(outcome.problem_fields || []),\n  model_payload_json: JSON.stringify(extraction),\n  status: 'pending',\n  action: '',\n  reviewer: '',\n  resolved_at: '',\n  vendor: extraction.vendor ?? '',\n  invoice_number: extraction.invoice_number ?? '',\n  issue_date: extraction.issue_date ?? '',\n  due_date: extraction.due_date ?? '',\n  currency: extraction.currency ?? '',\n  subtotal: extraction.subtotal ?? '',\n  tax: extraction.tax ?? '',\n  total_amount: extraction.total_amount ?? '',\n  line_items_json: extraction.line_items ? JSON.stringify(extraction.line_items) : '',\n  audit_event: {\n    event_id: crypto.randomUUID(),\n    doc_id: doc.doc_id,\n    event_type: outcome.event_type || 'review_requested',\n    outcome: 'failure',\n    reason_code: outcome.reason_code || '',\n    detail_json: JSON.stringify({\n      filename: doc.filename,\n      source: doc.source,\n      problem_fields: outcome.problem_fields || [],\n      checks: outcome.validation?.checks || null,\n    }),\n    created_at: now,\n  },\n};\nreturn [{ json: row }];"
+      },
+      "id": "2bc38dd2-9def-58b4-b6fe-7f82b00c5c0d",
+      "name": "Prepare Review Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8140,
+        395
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "review"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "59713c6b-4cdf-537c-a7a1-5c8d316fe725",
+      "name": "Upsert Review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        8400,
+        395
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const outcome = $('Route Outcome').first().json;\nconst now = new Date().toISOString();\nreturn [{ json: {\n  doc_id: outcome.doc.doc_id,\n  status: 'pending_review',\n  reason_code: outcome.reason_code || '',\n  updated_at: now,\n  audit_event: $('Prepare Review Row').first().json.audit_event,\n} }];"
+      },
+      "id": "ab82c091-47d4-5d84-8073-8b5c7c53315f",
+      "name": "Prepare Review Processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8660,
+        395
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "b786c69e-829a-5ffc-8ab3-c40eedd62cdf",
+      "name": "Update Processed Review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        8920,
+        395
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Review Row').first().json.audit_event }];"
+      },
+      "id": "5830577f-2d82-5a64-a972-3f0089ddcf02",
+      "name": "Prepare Review Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9180,
+        395
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "8501144f-adef-578e-9395-b3700c5ba7a1",
+      "name": "Audit Review",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        9440,
+        395
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst outcome = $('Route Outcome').first().json;\nconst doc = outcome.doc;\nreturn [{ json: {\n  event_id: crypto.randomUUID(),\n  doc_id: doc.doc_id,\n  event_type: 'duplicate_skipped',\n  outcome: 'skipped',\n  reason_code: 'duplicate_skipped',\n  detail_json: JSON.stringify({ filename: doc.filename, source: doc.source }),\n  created_at: new Date().toISOString(),\n} }];"
+      },
+      "id": "8a463d56-b43c-509b-8489-0fd4bb5e48a8",
+      "name": "Prepare Duplicate Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8140,
+        845
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "c08b43b2-6fef-509d-a27c-02149b83879f",
+      "name": "Audit Duplicate",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        8400,
+        845
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\nconst outcome = $('Route Outcome').first().json;\nconst doc = outcome.doc;\nconst now = new Date().toISOString();\nreturn [{ json: {\n  doc_id: doc.doc_id,\n  status: 'technical_error',\n  reason_code: outcome.reason_code || 'llm_failed',\n  updated_at: now,\n  audit_event: {\n    event_id: crypto.randomUUID(),\n    doc_id: doc.doc_id,\n    event_type: 'technical_error',\n    outcome: 'failure',\n    reason_code: outcome.reason_code || 'llm_failed',\n    detail_json: JSON.stringify({ filename: doc.filename, source: doc.source }),\n    created_at: now,\n  },\n} }];"
+      },
+      "id": "4a304557-1d63-597c-8b7e-ec3e52e3e7b4",
+      "name": "Prepare Technical Processed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8140,
+        545
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "processed"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "doc_id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "020f55bc-3cc5-51d3-bd95-736b6929cb4f",
+      "name": "Update Processed Technical",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        8400,
+        545
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: $('Prepare Technical Processed').first().json.audit_event }];"
+      },
+      "id": "faba4bc5-8435-5496-b2b9-d472d69107f6",
+      "name": "Prepare Technical Audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8660,
+        545
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $env.SHEETS_WORKBOOK_ID }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "audit"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "ignoreIt"
+        }
+      },
+      "id": "918fe589-cec4-598b-9b72-2b24322ff283",
+      "name": "Audit Technical",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        8920,
+        545
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "function load(name) {\n  try {\n    const item = $(name).first();\n    return item && item.json ? item.json : null;\n  } catch (error) {\n    return null;\n  }\n}\nfunction detailOf(event) {\n  try {\n    return JSON.parse((event && event.detail_json) || '{}') || {};\n  } catch (error) {\n    return {};\n  }\n}\nconst outcome = load('Prepare Validation Outcome') || load('Prepare Duplicate Outcome');\nconst audit = load('Prepare Technical Audit') || load('Prepare Review Audit') ||\n  load('Prepare Duplicate Audit') || load('Prepare CSV Row');\nconst event = (audit && audit.audit_event) || audit || {};\nconst detail = detailOf(event);\nconst doc = (outcome && outcome.doc) || {};\nconst kind = (outcome && outcome.kind) || '';\nconst kindStatus = kind === 'written' ? 'written' :\n  kind === 'review' ? 'pending_review' :\n  kind === 'duplicate' ? 'duplicate_skipped' : null;\nconst eventStatus = {\n  written: 'written',\n  validation_failed: 'pending_review',\n  duplicate_skipped: 'duplicate_skipped',\n  technical_error: 'technical_error',\n};\nconst status = kindStatus || event.status || eventStatus[event.event_type] || 'technical_error';\nreturn [{\n  json: {\n    doc_id: doc.doc_id || event.doc_id || null,\n    filename: doc.filename || detail.filename || null,\n    source: doc.source || detail.source || null,\n    status,\n    reason_code: (outcome && outcome.reason_code) || event.reason_code || null,\n    problem_fields: (outcome && outcome.problem_fields) || [],\n    checks: (outcome && outcome.validation && outcome.validation.checks) || null,\n  },\n}];"
+      },
+      "id": "831a9c15-29f7-5563-a1b1-ae642aa81f02",
+      "name": "Build Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9700,
+        545
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Credentials to attach after import: model endpoint (HTTP Header Auth — DeepSeek or any OpenAI-compatible API), OCR.space API Key (HTTP Header Auth with header X-OCR-API-Key), Google OAuth2 for Gmail and Sheets. Workflow JSON contains no credentials.",
+        "height": 220,
+        "width": 360,
+        "color": 5
+      },
+      "id": "7f31482e-6188-5fb2-af40-24830d72897a",
+      "name": "Setup Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        80,
+        1095
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Form Trigger": {
+      "main": [
+        [
+          {
+            "node": "Mark Upload Source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Upload Source": {
+      "main": [
+        [
+          {
+            "node": "Normalize Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Gmail Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Gmail Get Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Get Message": {
+      "main": [
+        [
+          {
+            "node": "Mark Gmail Source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Gmail Source": {
+      "main": [
+        [
+          {
+            "node": "Normalize Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Intake": {
+      "main": [
+        [
+          {
+            "node": "Sheets Enabled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheets Enabled": {
+      "main": [
+        [
+          {
+            "node": "Read Processed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Prompt Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Processed": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Duplicate Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Processed Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Processed Processing": {
+      "main": [
+        [
+          {
+            "node": "Upsert Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Processed": {
+      "main": [
+        [
+          {
+            "node": "Read Prompt Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Prompt Files": {
+      "main": [
+        [
+          {
+            "node": "Bundle Prompts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bundle Prompts": {
+      "main": [
+        [
+          {
+            "node": "Read Schema Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Schema Files": {
+      "main": [
+        [
+          {
+            "node": "Bundle Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bundle Config": {
+      "main": [
+        [
+          {
+            "node": "Extract Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Text": {
+      "main": [
+        [
+          {
+            "node": "Handle Extract Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Extract Response": {
+      "main": [
+        [
+          {
+            "node": "Text Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text Ready?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Classification Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Classification Request": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Classification": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "Classify Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Route": {
+      "main": [
+        [
+          {
+            "node": "Invoice Classification?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invoice Classification?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Extraction Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Extraction Request": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Extraction": {
+      "main": [
+        [
+          {
+            "node": "Parse Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Extraction": {
+      "main": [
+        [
+          {
+            "node": "Extraction Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraction Ready?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Validate Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Validate Request": {
+      "main": [
+        [
+          {
+            "node": "Validate Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Document": {
+      "main": [
+        [
+          {
+            "node": "Prepare Validation Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Validation Outcome": {
+      "main": [
+        [
+          {
+            "node": "Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Duplicate Outcome": {
+      "main": [
+        [
+          {
+            "node": "Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Outcome": {
+      "main": [
+        [
+          {
+            "node": "Prepare Invoice Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Review Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Duplicate Audit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Technical Processed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare CSV Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare CSV Row": {
+      "main": [
+        [
+          {
+            "node": "Write CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write CSV": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Invoice Row": {
+      "main": [
+        [
+          {
+            "node": "Upsert Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Invoice": {
+      "main": [
+        [
+          {
+            "node": "Prepare Written Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Written Processed": {
+      "main": [
+        [
+          {
+            "node": "Update Processed Written",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Processed Written": {
+      "main": [
+        [
+          {
+            "node": "Prepare Written Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Written Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Written",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Written": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Row": {
+      "main": [
+        [
+          {
+            "node": "Upsert Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Review": {
+      "main": [
+        [
+          {
+            "node": "Prepare Review Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Processed": {
+      "main": [
+        [
+          {
+            "node": "Update Processed Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Processed Review": {
+      "main": [
+        [
+          {
+            "node": "Prepare Review Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Review Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Review": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Duplicate Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Technical Processed": {
+      "main": [
+        [
+          {
+            "node": "Update Processed Technical",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Processed Technical": {
+      "main": [
+        [
+          {
+            "node": "Prepare Technical Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Technical Audit": {
+      "main": [
+        [
+          {
+            "node": "Audit Technical",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Audit Technical": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "ff296e63-146c-53d8-9cff-eb4f4e6ca095",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

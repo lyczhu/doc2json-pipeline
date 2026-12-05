@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://doc2json.local/schemas/document_classification.schema.json",
+  "title": "Document classification",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "doc_type",
+    "confidence",
+    "reason"
+  ],
+  "properties": {
+    "doc_type": {
+      "type": "string",
+      "enum": [
+        "invoice",
+        "not_invoice",
+        "unknown"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "reason": {
+      "type": "string"
+    }
+  }
+}
